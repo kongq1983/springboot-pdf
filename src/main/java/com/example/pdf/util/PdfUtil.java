@@ -1,5 +1,11 @@
 package com.example.pdf.util;
 
+import be.quodlibet.boxable.BaseTable;
+import be.quodlibet.boxable.Cell;
+import be.quodlibet.boxable.HorizontalAlignment;
+import be.quodlibet.boxable.Row;
+import be.quodlibet.boxable.VerticalAlignment;
+import be.quodlibet.boxable.line.LineStyle;
 import com.example.pdf.model.User;
 import org.apache.fontbox.ttf.TTFParser;
 import org.apache.fontbox.ttf.TrueTypeCollection;
@@ -8,7 +14,6 @@ import org.apache.pdfbox.pdmodel.PDDocument;
 import org.apache.pdfbox.pdmodel.PDPage;
 import org.apache.pdfbox.pdmodel.PDPageContentStream;
 import org.apache.pdfbox.pdmodel.common.PDRectangle;
-import org.apache.pdfbox.pdmodel.font.PDFont;
 import org.apache.pdfbox.pdmodel.font.PDType0Font;
 
 import java.awt.Color;
@@ -19,7 +24,7 @@ import java.time.format.DateTimeFormatter;
 import java.util.List;
 
 /**
- * PDF 生成工具类（基于 Apache PDFBox，中文字体从系统字体加载）
+ * PDF 生成工具类（基于 PDFBox + Boxable 表格库，中文字体从系统字体加载）
  */
 public final class PdfUtil {
 
@@ -30,10 +35,8 @@ public final class PdfUtil {
     private static final Color TEXT_GRAY = new Color(128, 128, 128);
 
     private static final float MARGIN = 40f;
-
-    private static final int ALIGN_LEFT = 0;
-    private static final int ALIGN_CENTER = 1;
-    private static final int ALIGN_RIGHT = 2;
+    private static final float TITLE_BLOCK = 60f;
+    private static final float FONT_TITLE = 18f;
 
     private PdfUtil() {
     }
@@ -41,7 +44,7 @@ public final class PdfUtil {
     // ==================== 对外接口 ====================
 
     /**
-     * 生成用户列表 PDF（A4 横向，自动分页）
+     * 生成用户列表 PDF（A4 横向，表头跨页自动重复）
      */
     public static byte[] generateUserListPdf(List<User> users) throws IOException {
         try (PDDocument doc = new PDDocument();
@@ -51,81 +54,81 @@ public final class PdfUtil {
             // A4 横向
             float pageW = 842f;
             float pageH = 595f;
-            float[] colWidths = {45f, 90f, 80f, 55f, 55f, 110f, 140f, 105f, 82f};
+            PDRectangle pageSize = new PDRectangle(pageW, pageH);
+            float tableWidth = pageW - MARGIN * 2;
+            // 列宽为表格总宽的百分比（总和 100）
+            float[] colWidths = {6f, 12f, 10.5f, 7f, 7f, 14.5f, 18.5f, 13.5f, 11f};
             String[] headers = {"ID", "用户名", "姓名", "性别", "年龄", "部门", "职位", "入职日期", "月薪(元)"};
-            float tableW = 0f;
-            for (float w : colWidths) {
-                tableW += w;
-            }
-            float headerH = 24f;
-            float rowH = 20f;
-            float titleBlock = 60f;
-            int rowsPerPage = (int) ((pageH - MARGIN * 2 - titleBlock - headerH - 25f) / rowH);
-            if (rowsPerPage < 1) {
-                rowsPerPage = 1;
+
+            // 首页：绘制标题
+            PDPage firstPage = new PDPage(pageSize);
+            doc.addPage(firstPage);
+            try (PDPageContentStream cs = new PDPageContentStream(doc, firstPage)) {
+                drawCenteredText(cs, "用户列表", font, FONT_TITLE, pageW, pageH - MARGIN - FONT_TITLE);
             }
 
-            int rowIndex = 0;
-            int pageIndex = 0;
-            do {
-                PDPage page = new PDPage(new PDRectangle(pageW, pageH));
-                doc.addPage(page);
-                try (PDPageContentStream cs = new PDPageContentStream(doc, page)) {
-                    float y = pageH - MARGIN;
-                    if (pageIndex == 0) {
-                        drawText(cs, "用户列表", font, 18f, Color.BLACK, MARGIN, y - 18f, tableW, ALIGN_CENTER);
-                        y -= titleBlock;
-                    } else {
-                        y -= 20f;
-                    }
+            // 表格（跨页自动分页并重复表头）
+            BaseTable table = new BaseTable(
+                    pageH - MARGIN - TITLE_BLOCK,  // yStart：首页表格起始位置（标题下方）
+                    pageH - MARGIN - 15f,           // yStartNewPage：新页表格起始位置
+                    MARGIN,                          // pageTopMargin
+                    MARGIN,                          // bottomMargin
+                    tableWidth,                      // 表格总宽度
+                    MARGIN,                          // 左边距
+                    doc,
+                    firstPage,
+                    true,                            // 绘制表格线
+                    true);                           // 绘制单元格内容
 
-                    // 表头行
-                    float x = MARGIN;
-                    for (int i = 0; i < headers.length; i++) {
-                        fillRect(cs, x, y - headerH, colWidths[i], headerH, HEADER_BG);
-                        drawText(cs, headers[i], font, 10f, Color.WHITE, x,
-                                cellBaseline(y - headerH, headerH, 10f), colWidths[i], ALIGN_CENTER);
-                        strokeRect(cs, x, y - headerH, colWidths[i], headerH);
-                        x += colWidths[i];
-                    }
-                    y -= headerH;
+            // 表头行
+            Row<PDPage> headerRow = table.createRow(24f);
+            for (int i = 0; i < headers.length; i++) {
+                Cell<PDPage> cell = headerRow.createCell(colWidths[i], headers[i]);
+                styleHeaderCell(cell, font, FONT_TITLE - 8f);
+            }
+            table.addHeaderRow(headerRow);
 
-                    // 数据行
-                    int count = 0;
-                    while (rowIndex < users.size() && count < rowsPerPage) {
-                        User u = users.get(rowIndex);
-                        String[] row = {
-                                String.valueOf(u.getId()),
-                                u.getUsername(),
-                                u.getName(),
-                                u.getGender(),
-                                String.valueOf(u.getAge()),
-                                u.getDepartment(),
-                                u.getPosition(),
-                                u.getHireDate() != null ? u.getHireDate().format(DATE_FORMATTER) : "",
-                                u.getSalary() != null ? String.format("%.2f", u.getSalary()) : ""
-                        };
-                        x = MARGIN;
-                        for (int i = 0; i < row.length; i++) {
-                            if (count % 2 == 1) {
-                                fillRect(cs, x, y - rowH, colWidths[i], rowH, ROW_ALT_BG);
-                            }
-                            drawText(cs, row[i], font, 9f, Color.BLACK, x,
-                                    cellBaseline(y - rowH, rowH, 9f), colWidths[i], ALIGN_CENTER);
-                            strokeRect(cs, x, y - rowH, colWidths[i], rowH);
-                            x += colWidths[i];
-                        }
-                        y -= rowH;
-                        rowIndex++;
-                        count++;
+            // 数据行
+            int index = 0;
+            for (User u : users) {
+                String[] values = {
+                        String.valueOf(u.getId()),
+                        u.getUsername(),
+                        u.getName(),
+                        u.getGender(),
+                        String.valueOf(u.getAge()),
+                        u.getDepartment(),
+                        u.getPosition(),
+                        u.getHireDate() != null ? u.getHireDate().format(DATE_FORMATTER) : "",
+                        u.getSalary() != null ? String.format("%.2f", u.getSalary()) : ""
+                };
+                Row<PDPage> row = table.createRow(20f);
+                for (int i = 0; i < values.length; i++) {
+                    Cell<PDPage> cell = row.createCell(colWidths[i], values[i]);
+                    styleBodyCell(cell, font, FONT_TITLE - 9f);
+                    if (index % 2 == 1) {
+                        cell.setFillColor(ROW_ALT_BG);
                     }
-
-                    // 页脚
-                    drawText(cs, "共 " + users.size() + " 条记录", font, 9f, TEXT_GRAY,
-                            MARGIN, MARGIN, tableW, ALIGN_RIGHT);
                 }
-                pageIndex++;
-            } while (rowIndex < users.size());
+                index++;
+            }
+
+            float yEnd = table.draw();
+
+            // 页脚：记录总数
+            PDPage lastPage = doc.getPage(doc.getNumberOfPages() - 1);
+            try (PDPageContentStream cs = new PDPageContentStream(doc, lastPage)) {
+                String footer = "共 " + users.size() + " 条记录";
+                float size = 9f;
+                float textWidth = font.getStringWidth(footer) / 1000f * size;
+                float y = Math.max(yEnd - 18f, MARGIN);
+                cs.beginText();
+                cs.setFont(font, size);
+                cs.setNonStrokingColor(TEXT_GRAY);
+                cs.newLineAtOffset(pageW - MARGIN - textWidth, y);
+                cs.showText(footer);
+                cs.endText();
+            }
 
             doc.save(out);
             return out.toByteArray();
@@ -143,53 +146,84 @@ public final class PdfUtil {
             // A4 纵向
             float pageW = 595f;
             float pageH = 842f;
-            float tableW = 430f;
-            float labelW = 130f;
-            float valueW = tableW - labelW;
-            float rowH = 26f;
+            PDRectangle pageSize = new PDRectangle(pageW, pageH);
+            float tableWidth = 430f;
+            // 列宽为表格总宽的百分比（总和 100）
+            float labelW = 30f;
+            float valueW = 70f;
+            float leftMargin = (pageW - tableWidth) / 2;
 
-            PDPage page = new PDPage(new PDRectangle(pageW, pageH));
-            doc.addPage(page);
-            try (PDPageContentStream cs = new PDPageContentStream(doc, page)) {
-                float x0 = (pageW - tableW) / 2;
-                float y = pageH - MARGIN - 18f;
-
-                drawText(cs, "用户详细信息", font, 18f, Color.BLACK, MARGIN, y, pageW - 2 * MARGIN, ALIGN_CENTER);
-                y -= 45f;
-
-                String[][] details = {
-                        {"ID", String.valueOf(user.getId())},
-                        {"用户名", user.getUsername()},
-                        {"姓名", user.getName()},
-                        {"性别", user.getGender()},
-                        {"年龄", String.valueOf(user.getAge())},
-                        {"邮箱", user.getEmail()},
-                        {"手机号", user.getPhone()},
-                        {"部门", user.getDepartment()},
-                        {"职位", user.getPosition()},
-                        {"入职日期", user.getHireDate() != null ? user.getHireDate().format(DATE_FORMATTER) : ""},
-                        {"月薪(元)", user.getSalary() != null ? String.format("%.2f", user.getSalary()) : ""},
-                        {"住址", user.getAddress()}
-                };
-
-                for (String[] pair : details) {
-                    float baseline = cellBaseline(y - rowH, rowH, 11f);
-                    // 标签列
-                    fillRect(cs, x0, y - rowH, labelW, rowH, HEADER_BG);
-                    drawText(cs, pair[0], font, 11f, Color.WHITE, x0, baseline, labelW, ALIGN_CENTER);
-                    strokeRect(cs, x0, y - rowH, labelW, rowH);
-                    // 值列
-                    drawText(cs, pair[1], font, 11f, Color.BLACK, x0 + labelW + 8f, baseline,
-                            valueW - 8f, ALIGN_LEFT);
-                    strokeRect(cs, x0 + labelW, y - rowH, valueW, rowH);
-
-                    y -= rowH;
-                }
+            // 首页：绘制标题
+            PDPage firstPage = new PDPage(pageSize);
+            doc.addPage(firstPage);
+            try (PDPageContentStream cs = new PDPageContentStream(doc, firstPage)) {
+                drawCenteredText(cs, "用户详细信息", font, FONT_TITLE, pageW, pageH - MARGIN - FONT_TITLE);
             }
+
+            BaseTable table = new BaseTable(
+                    pageH - MARGIN - TITLE_BLOCK,
+                    pageH - MARGIN - 15f,
+                    MARGIN,
+                    MARGIN,
+                    tableWidth,
+                    leftMargin,
+                    doc,
+                    firstPage,
+                    true,
+                    true);
+
+            String[][] details = {
+                    {"ID", String.valueOf(user.getId())},
+                    {"用户名", user.getUsername()},
+                    {"姓名", user.getName()},
+                    {"性别", user.getGender()},
+                    {"年龄", String.valueOf(user.getAge())},
+                    {"邮箱", user.getEmail()},
+                    {"手机号", user.getPhone()},
+                    {"部门", user.getDepartment()},
+                    {"职位", user.getPosition()},
+                    {"入职日期", user.getHireDate() != null ? user.getHireDate().format(DATE_FORMATTER) : ""},
+                    {"月薪(元)", user.getSalary() != null ? String.format("%.2f", user.getSalary()) : ""},
+                    {"住址", user.getAddress()}
+            };
+
+            for (String[] pair : details) {
+                Row<PDPage> row = table.createRow(26f);
+
+                Cell<PDPage> labelCell = row.createCell(labelW, pair[0]);
+                styleHeaderCell(labelCell, font, 11f);
+
+                Cell<PDPage> valueCell = row.createCell(valueW, pair[1]);
+                styleBodyCell(valueCell, font, 11f);
+                valueCell.setAlign(HorizontalAlignment.LEFT);
+            }
+
+            table.draw();
 
             doc.save(out);
             return out.toByteArray();
         }
+    }
+
+    // ==================== 样式辅助 ====================
+
+    private static void styleHeaderCell(Cell<PDPage> cell, PDType0Font font, float fontSize) {
+        cell.setFont(font);
+        cell.setFontSize(fontSize);
+        cell.setTextColor(Color.WHITE);
+        cell.setFillColor(HEADER_BG);
+        cell.setAlign(HorizontalAlignment.CENTER);
+        cell.setValign(VerticalAlignment.MIDDLE);
+        cell.setBorderStyle(new LineStyle(GRID_COLOR, 0.5f));
+    }
+
+    private static void styleBodyCell(Cell<PDPage> cell, PDType0Font font, float fontSize) {
+        cell.setFont(font);
+        cell.setFontSize(fontSize);
+        cell.setTextColor(Color.BLACK);
+        cell.setAlign(HorizontalAlignment.CENTER);
+        cell.setValign(VerticalAlignment.MIDDLE);
+        cell.setBorderStyle(new LineStyle(GRID_COLOR, 0.5f));
     }
 
     // ==================== 字体加载 ====================
@@ -231,52 +265,20 @@ public final class PdfUtil {
         throw new IOException("未找到可用的中文字体文件，请安装中文字体（如黑体/宋体）", lastError);
     }
 
-    // ==================== 绘制辅助 ====================
+    // ==================== 页面辅助 ====================
 
     /**
-     * 计算单元格内文字的基线 Y 坐标（垂直居中）
+     * 在页面水平居中位置绘制文本
      */
-    private static float cellBaseline(float cellBottom, float cellHeight, float fontSize) {
-        return cellBottom + (cellHeight - fontSize) / 2 + fontSize * 0.3f;
-    }
-
-    /**
-     * 绘制文本（支持水平对齐）
-     */
-    private static void drawText(PDPageContentStream cs, String text, PDFont font, float size,
-                                 Color color, float x, float baselineY, float boxWidth, int align) throws IOException {
+    private static void drawCenteredText(PDPageContentStream cs, String text, PDType0Font font,
+                                         float size, float pageWidth, float baselineY) throws IOException {
         float textWidth = font.getStringWidth(text) / 1000f * size;
-        float drawX = x;
-        if (align == ALIGN_CENTER) {
-            drawX = x + (boxWidth - textWidth) / 2;
-        } else if (align == ALIGN_RIGHT) {
-            drawX = x + boxWidth - textWidth;
-        }
+        float x = (pageWidth - textWidth) / 2;
         cs.beginText();
         cs.setFont(font, size);
-        cs.setNonStrokingColor(color);
-        cs.newLineAtOffset(Math.max(drawX, x), baselineY);
+        cs.setNonStrokingColor(Color.BLACK);
+        cs.newLineAtOffset(x, baselineY);
         cs.showText(text);
         cs.endText();
-    }
-
-    /**
-     * 填充矩形背景
-     */
-    private static void fillRect(PDPageContentStream cs, float x, float y, float w, float h,
-                                 Color color) throws IOException {
-        cs.setNonStrokingColor(color);
-        cs.addRect(x, y, w, h);
-        cs.fill();
-    }
-
-    /**
-     * 绘制矩形边框
-     */
-    private static void strokeRect(PDPageContentStream cs, float x, float y, float w, float h) throws IOException {
-        cs.setStrokingColor(GRID_COLOR);
-        cs.setLineWidth(0.5f);
-        cs.addRect(x, y, w, h);
-        cs.stroke();
     }
 }

@@ -6,7 +6,7 @@ Spring Boot 2 + Java 8 PDF 导出演示项目（无数据库，硬编码数据�
 
 - Spring Boot 2.7.18 (spring-boot-starter-web)
 - Java 8
-- Apache PDFBox 2.0.31（中文字体从系统字体加载并嵌入子集）
+- Apache PDFBox 2.0.31 + Boxable 1.7.0（表格库；中文字体从系统字体加载并嵌入子集）
 
 ## 功能
 
@@ -43,5 +43,5 @@ src/main/java/com/example/pdf/
 ├── controller/UserController.java  # 接口层
 ├── service/UserService.java        # 硬编码数据与查询逻辑
 ├── model/User.java                 # 用户实体
-└── util/PdfUtil.java               # PDF 生成工具（Apache PDFBox）
+└── util/PdfUtil.java               # PDF 生成工具（PDFBox + Boxable 表格库）
 ```
