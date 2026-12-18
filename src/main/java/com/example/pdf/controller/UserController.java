@@ -24,9 +24,11 @@ import java.util.List;
 public class UserController {
 
     private final UserService userService;
+    private final PdfUtil pdfUtil;
 
-    public UserController(UserService userService) {
+    public UserController(UserService userService, PdfUtil pdfUtil) {
         this.userService = userService;
+        this.pdfUtil = pdfUtil;
     }
 
     /**
@@ -58,7 +60,7 @@ public class UserController {
         List<User> users = userService.searchByName(keyword);
         byte[] pdfBytes;
         try {
-            pdfBytes = PdfUtil.generateUserListPdf(users);
+            pdfBytes = pdfUtil.generateUserListPdf(users);
         } catch (Exception e) {
             throw new IOException("生成用户列表 PDF 失败", e);
         }
@@ -80,7 +82,7 @@ public class UserController {
         }
         byte[] pdfBytes;
         try {
-            pdfBytes = PdfUtil.generateUserDetailPdf(user);
+            pdfBytes = pdfUtil.generateUserDetailPdf(user);
         } catch (Exception e) {
             throw new IOException("生成用户详情 PDF 失败", e);
         }

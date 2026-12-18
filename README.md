@@ -4,9 +4,12 @@ Spring Boot 2 + Java 8 PDF 导出演示项目（无数据库，硬编码数据�
 
 ## 技术栈
 
-- Spring Boot 2.7.18 (spring-boot-starter-web)
+- Spring Boot 2.7.18 (spring-boot-starter-web + spring-boot-starter-freemarker)
 - Java 8
-- Apache PDFBox 2.0.31 + Boxable 1.7.0（表格库；中文字体从系统字体加载并嵌入子集）
+- openhtmltopdf 1.2.9（传递依赖 Apache PDFBox 3.0.8）：HTML/CSS → PDF
+- FreeMarker 2.3.32：数据模型 → HTML 模板
+
+PDF 生成链路：`User` 数据 → FreeMarker 模板 → HTML/CSS → openhtmltopdf → PDF 字节流。
 
 ## 功能
 
@@ -39,9 +42,25 @@ java -jar target/springboot-pdf-1.0.0.jar
 
 ```
 src/main/java/com/example/pdf/
-├── PdfApplication.java       # 启动类
+├── PdfApplication.java             # 启动类
 ├── controller/UserController.java  # 接口层
 ├── service/UserService.java        # 硬编码数据与查询逻辑
 ├── model/User.java                 # 用户实体
-└── util/PdfUtil.java               # PDF 生成工具（PDFBox + Boxable 表格库）
+└── util/PdfUtil.java               # FreeMarker 渲染 + openhtmltopdf 输出 PDF
+
+src/main/resources/
+├── application.yml
+└── templates/pdf/
+    ├── user-list.ftl               # 用户列表 PDF 模板（A4 横向，跨页重复表头）
+    └── user-detail.ftl             # 用户详情 PDF 模板（A4 纵向）
 ```
+
+## 中文字体
+
+模板 CSS 统一使用 `font-family: "PdfChineseFont"`，由 `PdfUtil.PDF_FONT_FAMILY` 注册。字体按以下顺序查找：
+
+1. 配置项 `pdf.font-path`（也可用环境变量 `PDF_FONT_PATH`）
+2. `classpath:/fonts/` 下的 `NotoSansCJKsc-Regular.otf` / `simhei.ttf` 等
+3. 常见系统字体路径（Windows / Linux / macOS）
+
+生产环境推荐把 Noto Sans CJK SC 放进 `src/main/resources/fonts/`，避免容器缺少中文字体。

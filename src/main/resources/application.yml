@@ -9,3 +9,11 @@ server:
 spring:
   application:
     name: springboot-pdf
+  freemarker:
+    template-loader-path: classpath:/templates/
+    suffix: .ftl
+    charset: UTF-8
+
+pdf:
+  # 可选：指定嵌入字体的文件路径；留空则依次查找 classpath:/fonts/ 和常见系统字体
+  font-path: ${PDF_FONT_PATH:}

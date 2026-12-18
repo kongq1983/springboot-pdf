@@ -1,284 +1,212 @@
 package com.example.pdf.util;
 
-import be.quodlibet.boxable.BaseTable;
-import be.quodlibet.boxable.Cell;
-import be.quodlibet.boxable.HorizontalAlignment;
-import be.quodlibet.boxable.Row;
-import be.quodlibet.boxable.VerticalAlignment;
-import be.quodlibet.boxable.line.LineStyle;
 import com.example.pdf.model.User;
-import org.apache.fontbox.ttf.TTFParser;
-import org.apache.fontbox.ttf.TrueTypeCollection;
-import org.apache.fontbox.ttf.TrueTypeFont;
-import org.apache.pdfbox.pdmodel.PDDocument;
-import org.apache.pdfbox.pdmodel.PDPage;
-import org.apache.pdfbox.pdmodel.PDPageContentStream;
-import org.apache.pdfbox.pdmodel.common.PDRectangle;
-import org.apache.pdfbox.pdmodel.font.PDType0Font;
+import com.openhtmltopdf.pdfboxout.PdfRendererBuilder;
+import freemarker.template.Configuration;
+import freemarker.template.Template;
+import freemarker.template.TemplateException;
+import org.springframework.beans.factory.annotation.Value;
+import org.springframework.core.io.ClassPathResource;
+import org.springframework.stereotype.Component;
+import org.springframework.util.StringUtils;
 
-import java.awt.Color;
 import java.io.ByteArrayOutputStream;
 import java.io.File;
+import java.io.FileOutputStream;
 import java.io.IOException;
+import java.io.InputStream;
+import java.io.OutputStream;
+import java.io.StringWriter;
+import java.time.LocalDate;
+import java.time.LocalDateTime;
 import java.time.format.DateTimeFormatter;
+import java.util.ArrayList;
+import java.util.HashMap;
 import java.util.List;
+import java.util.Locale;
+import java.util.Map;
 
 /**
- * PDF 生成工具类（基于 PDFBox + Boxable 表格库，中文字体从系统字体加载）
+ * PDF 生成工具：FreeMarker 渲染 HTML 模板 + openhtmltopdf 将 HTML/CSS 转成 PDF。
+ * 中文字体通过 useFont 显式嵌入，CSS 中统一使用 {@link #PDF_FONT_FAMILY} 作为 font-family。
  */
-public final class PdfUtil {
+@Component
+public class PdfUtil {
+
+    /** 模板 CSS 中使用的中文字体别名，必须与 builder.useFont(..., PDF_FONT_FAMILY) 一致。 */
+    public static final String PDF_FONT_FAMILY = "PdfChineseFont";
 
     private static final DateTimeFormatter DATE_FORMATTER = DateTimeFormatter.ofPattern("yyyy-MM-dd");
-    private static final Color HEADER_BG = new Color(63, 81, 181);
-    private static final Color ROW_ALT_BG = new Color(237, 240, 248);
-    private static final Color GRID_COLOR = new Color(200, 200, 200);
-    private static final Color TEXT_GRAY = new Color(128, 128, 128);
+    private static final DateTimeFormatter DATE_TIME_FORMATTER = DateTimeFormatter.ofPattern("yyyy-MM-dd HH:mm:ss");
 
-    private static final float MARGIN = 40f;
-    private static final float TITLE_BLOCK = 60f;
-    private static final float FONT_TITLE = 18f;
+    /** 推荐把字体放进 classpath:/fonts/，这样容器无需预装中文字体。 */
+    private static final String[] CLASSPATH_FONTS = {
+            "fonts/NotoSansCJKsc-Regular.otf",
+            "fonts/NotoSansCJK-Regular.ttc",
+            "fonts/simhei.ttf",
+            "fonts/msyh.ttc"
+    };
 
-    private PdfUtil() {
+    /** 未打包字体时，按常见系统字体路径回退。 */
+    private static final String[] SYSTEM_FONTS = {
+            "C:/Windows/Fonts/simhei.ttf",
+            "C:/Windows/Fonts/msyh.ttc",
+            "C:/Windows/Fonts/simsun.ttc",
+            "/usr/share/fonts/opentype/noto/NotoSansCJK-Regular.ttc",
+            "/usr/share/fonts/truetype/wqy/wqy-microhei.ttc",
+            "/System/Library/Fonts/PingFang.ttc"
+    };
+
+    private final Configuration freemarkerConfig;
+    private final File chineseFontFile;
+
+    public PdfUtil(Configuration freemarkerConfig,
+                   @Value("${pdf.font-path:}") String configuredFontPath) throws IOException {
+        this.freemarkerConfig = freemarkerConfig;
+        this.chineseFontFile = resolveChineseFont(configuredFontPath);
     }
 
-    // ==================== 对外接口 ====================
+    /**
+     * 生成用户列表 PDF（A4 横向，表头跨页自动重复）。
+     */
+    public byte[] generateUserListPdf(List<User> users) throws IOException {
+        Map<String, Object> model = new HashMap<>();
+        model.put("title", "用户列表");
+        model.put("generatedAt", LocalDateTime.now().format(DATE_TIME_FORMATTER));
+        model.put("total", users.size());
+        model.put("users", toListRows(users));
+        return render("pdf/user-list.ftl", model);
+    }
 
     /**
-     * 生成用户列表 PDF（A4 横向，表头跨页自动重复）
+     * 生成用户详细信息 PDF（A4 纵向）。
      */
-    public static byte[] generateUserListPdf(List<User> users) throws IOException {
-        try (PDDocument doc = new PDDocument();
-             ByteArrayOutputStream out = new ByteArrayOutputStream()) {
-            PDType0Font font = loadChineseFont(doc);
+    public byte[] generateUserDetailPdf(User user) throws IOException {
+        Map<String, Object> model = new HashMap<>();
+        model.put("title", "用户详细信息");
+        model.put("user", toDetailRow(user));
+        return render("pdf/user-detail.ftl", model);
+    }
 
-            // A4 横向
-            float pageW = 842f;
-            float pageH = 595f;
-            PDRectangle pageSize = new PDRectangle(pageW, pageH);
-            float tableWidth = pageW - MARGIN * 2;
-            // 列宽为表格总宽的百分比（总和 100）
-            float[] colWidths = {6f, 12f, 10.5f, 7f, 7f, 14.5f, 18.5f, 13.5f, 11f};
-            String[] headers = {"ID", "用户名", "姓名", "性别", "年龄", "部门", "职位", "入职日期", "月薪(元)"};
+    // ==================== 渲染核心 ====================
 
-            // 首页：绘制标题
-            PDPage firstPage = new PDPage(pageSize);
-            doc.addPage(firstPage);
-            try (PDPageContentStream cs = new PDPageContentStream(doc, firstPage)) {
-                drawCenteredText(cs, "用户列表", font, FONT_TITLE, pageW, pageH - MARGIN - FONT_TITLE);
-            }
+    private byte[] render(String templateName, Map<String, Object> model) throws IOException {
+        String html;
+        try (StringWriter writer = new StringWriter()) {
+            Template template = freemarkerConfig.getTemplate(templateName, "UTF-8");
+            template.process(model, writer);
+            html = writer.toString();
+        } catch (TemplateException e) {
+            throw new IOException("渲染 FreeMarker 模板失败: " + templateName, e);
+        }
 
-            // 表格（跨页自动分页并重复表头）
-            BaseTable table = new BaseTable(
-                    pageH - MARGIN - TITLE_BLOCK,  // yStart：首页表格起始位置（标题下方）
-                    pageH - MARGIN - 15f,           // yStartNewPage：新页表格起始位置
-                    MARGIN,                          // pageTopMargin
-                    MARGIN,                          // bottomMargin
-                    tableWidth,                      // 表格总宽度
-                    MARGIN,                          // 左边距
-                    doc,
-                    firstPage,
-                    true,                            // 绘制表格线
-                    true);                           // 绘制单元格内容
-
-            // 表头行
-            Row<PDPage> headerRow = table.createRow(24f);
-            for (int i = 0; i < headers.length; i++) {
-                Cell<PDPage> cell = headerRow.createCell(colWidths[i], headers[i]);
-                styleHeaderCell(cell, font, FONT_TITLE - 8f);
-            }
-            table.addHeaderRow(headerRow);
-
-            // 数据行
-            int index = 0;
-            for (User u : users) {
-                String[] values = {
-                        String.valueOf(u.getId()),
-                        u.getUsername(),
-                        u.getName(),
-                        u.getGender(),
-                        String.valueOf(u.getAge()),
-                        u.getDepartment(),
-                        u.getPosition(),
-                        u.getHireDate() != null ? u.getHireDate().format(DATE_FORMATTER) : "",
-                        u.getSalary() != null ? String.format("%.2f", u.getSalary()) : ""
-                };
-                Row<PDPage> row = table.createRow(20f);
-                for (int i = 0; i < values.length; i++) {
-                    Cell<PDPage> cell = row.createCell(colWidths[i], values[i]);
-                    styleBodyCell(cell, font, FONT_TITLE - 9f);
-                    if (index % 2 == 1) {
-                        cell.setFillColor(ROW_ALT_BG);
-                    }
-                }
-                index++;
-            }
-
-            float yEnd = table.draw();
-
-            // 页脚：记录总数
-            PDPage lastPage = doc.getPage(doc.getNumberOfPages() - 1);
-            try (PDPageContentStream cs = new PDPageContentStream(doc, lastPage)) {
-                String footer = "共 " + users.size() + " 条记录";
-                float size = 9f;
-                float textWidth = font.getStringWidth(footer) / 1000f * size;
-                float y = Math.max(yEnd - 18f, MARGIN);
-                cs.beginText();
-                cs.setFont(font, size);
-                cs.setNonStrokingColor(TEXT_GRAY);
-                cs.newLineAtOffset(pageW - MARGIN - textWidth, y);
-                cs.showText(footer);
-                cs.endText();
-            }
-
-            doc.save(out);
+        try (ByteArrayOutputStream out = new ByteArrayOutputStream()) {
+            PdfRendererBuilder builder = new PdfRendererBuilder();
+            builder.useFont(chineseFontFile, PDF_FONT_FAMILY);
+            builder.withHtmlContent(html, "");
+            builder.toStream(out);
+            builder.run();
             return out.toByteArray();
         }
     }
 
-    /**
-     * 生成用户详细信息 PDF（A4 纵向）
-     */
-    public static byte[] generateUserDetailPdf(User user) throws IOException {
-        try (PDDocument doc = new PDDocument();
-             ByteArrayOutputStream out = new ByteArrayOutputStream()) {
-            PDType0Font font = loadChineseFont(doc);
+    // ==================== 数据模型转换 ====================
 
-            // A4 纵向
-            float pageW = 595f;
-            float pageH = 842f;
-            PDRectangle pageSize = new PDRectangle(pageW, pageH);
-            float tableWidth = 430f;
-            // 列宽为表格总宽的百分比（总和 100）
-            float labelW = 30f;
-            float valueW = 70f;
-            float leftMargin = (pageW - tableWidth) / 2;
-
-            // 首页：绘制标题
-            PDPage firstPage = new PDPage(pageSize);
-            doc.addPage(firstPage);
-            try (PDPageContentStream cs = new PDPageContentStream(doc, firstPage)) {
-                drawCenteredText(cs, "用户详细信息", font, FONT_TITLE, pageW, pageH - MARGIN - FONT_TITLE);
-            }
-
-            BaseTable table = new BaseTable(
-                    pageH - MARGIN - TITLE_BLOCK,
-                    pageH - MARGIN - 15f,
-                    MARGIN,
-                    MARGIN,
-                    tableWidth,
-                    leftMargin,
-                    doc,
-                    firstPage,
-                    true,
-                    true);
-
-            String[][] details = {
-                    {"ID", String.valueOf(user.getId())},
-                    {"用户名", user.getUsername()},
-                    {"姓名", user.getName()},
-                    {"性别", user.getGender()},
-                    {"年龄", String.valueOf(user.getAge())},
-                    {"邮箱", user.getEmail()},
-                    {"手机号", user.getPhone()},
-                    {"部门", user.getDepartment()},
-                    {"职位", user.getPosition()},
-                    {"入职日期", user.getHireDate() != null ? user.getHireDate().format(DATE_FORMATTER) : ""},
-                    {"月薪(元)", user.getSalary() != null ? String.format("%.2f", user.getSalary()) : ""},
-                    {"住址", user.getAddress()}
-            };
-
-            for (String[] pair : details) {
-                Row<PDPage> row = table.createRow(26f);
-
-                Cell<PDPage> labelCell = row.createCell(labelW, pair[0]);
-                styleHeaderCell(labelCell, font, 11f);
-
-                Cell<PDPage> valueCell = row.createCell(valueW, pair[1]);
-                styleBodyCell(valueCell, font, 11f);
-                valueCell.setAlign(HorizontalAlignment.LEFT);
-            }
-
-            table.draw();
-
-            doc.save(out);
-            return out.toByteArray();
+    private List<Map<String, String>> toListRows(List<User> users) {
+        List<Map<String, String>> rows = new ArrayList<>();
+        for (User user : users) {
+            Map<String, String> row = new HashMap<>();
+            row.put("id", String.valueOf(user.getId()));
+            row.put("username", nullToEmpty(user.getUsername()));
+            row.put("name", nullToEmpty(user.getName()));
+            row.put("gender", nullToEmpty(user.getGender()));
+            row.put("age", user.getAge() == null ? "" : String.valueOf(user.getAge()));
+            row.put("department", nullToEmpty(user.getDepartment()));
+            row.put("position", nullToEmpty(user.getPosition()));
+            row.put("hireDate", formatDate(user.getHireDate()));
+            row.put("salary", formatMoney(user.getSalary()));
+            rows.add(row);
         }
+        return rows;
     }
 
-    // ==================== 样式辅助 ====================
-
-    private static void styleHeaderCell(Cell<PDPage> cell, PDType0Font font, float fontSize) {
-        cell.setFont(font);
-        cell.setFontSize(fontSize);
-        cell.setTextColor(Color.WHITE);
-        cell.setFillColor(HEADER_BG);
-        cell.setAlign(HorizontalAlignment.CENTER);
-        cell.setValign(VerticalAlignment.MIDDLE);
-        cell.setBorderStyle(new LineStyle(GRID_COLOR, 0.5f));
+    private Map<String, String> toDetailRow(User user) {
+        Map<String, String> row = new HashMap<>();
+        row.put("id", String.valueOf(user.getId()));
+        row.put("username", nullToEmpty(user.getUsername()));
+        row.put("name", nullToEmpty(user.getName()));
+        row.put("gender", nullToEmpty(user.getGender()));
+        row.put("age", user.getAge() == null ? "" : String.valueOf(user.getAge()));
+        row.put("email", nullToEmpty(user.getEmail()));
+        row.put("phone", nullToEmpty(user.getPhone()));
+        row.put("department", nullToEmpty(user.getDepartment()));
+        row.put("position", nullToEmpty(user.getPosition()));
+        row.put("hireDate", formatDate(user.getHireDate()));
+        row.put("salary", formatMoney(user.getSalary()));
+        row.put("address", nullToEmpty(user.getAddress()));
+        return row;
     }
 
-    private static void styleBodyCell(Cell<PDPage> cell, PDType0Font font, float fontSize) {
-        cell.setFont(font);
-        cell.setFontSize(fontSize);
-        cell.setTextColor(Color.BLACK);
-        cell.setAlign(HorizontalAlignment.CENTER);
-        cell.setValign(VerticalAlignment.MIDDLE);
-        cell.setBorderStyle(new LineStyle(GRID_COLOR, 0.5f));
+    private static String formatDate(LocalDate date) {
+        return date == null ? "" : date.format(DATE_FORMATTER);
     }
 
-    // ==================== 字体加载 ====================
+    private static String formatMoney(Double value) {
+        return value == null ? "" : String.format(Locale.ROOT, "%.2f", value);
+    }
+
+    private static String nullToEmpty(String value) {
+        return value == null ? "" : value;
+    }
+
+    // ==================== 字体解析 ====================
 
     /**
-     * 加载中文字体（按优先级尝试常见系统字体，嵌入子集）
+     * 字体优先级：pdf.font-path 配置 > classpath:/fonts/ > 常见系统字体。
      */
-    private static PDType0Font loadChineseFont(PDDocument doc) throws IOException {
-        // [0]=字体文件路径, [1]=TTC 内部字体名（仅 .ttc 需要）
-        String[][] candidates = {
-                {"C:\\Windows\\Fonts\\simhei.ttf"},
-                {"C:\\Windows\\Fonts\\simsun.ttc", "SimSun"},
-                {"C:\\Windows\\Fonts\\msyh.ttc", "Microsoft YaHei"},
-                {"/usr/share/fonts/truetype/wqy/wqy-microhei.ttc", "WenQuanYi Micro Hei"},
-                {"/usr/share/fonts/opentype/noto/NotoSansCJK-Regular.ttc", "Noto Sans CJK SC"},
-                {"/System/Library/Fonts/PingFang.ttc", "PingFang SC"},
-                {"/Library/Fonts/Arial Unicode.ttf"}
-        };
-        IOException lastError = null;
-        for (String[] candidate : candidates) {
-            File file = new File(candidate[0]);
-            if (!file.exists()) {
-                continue;
+    private File resolveChineseFont(String configuredFontPath) throws IOException {
+        if (StringUtils.hasText(configuredFontPath)) {
+            File file = new File(configuredFontPath.trim());
+            if (!file.isFile()) {
+                throw new IOException("pdf.font-path 指向的字体文件不存在: " + configuredFontPath);
             }
-            try {
-                if (candidate.length == 1) {
-                    TrueTypeFont ttf = new TTFParser().parse(file);
-                    return PDType0Font.load(doc, ttf, true);
-                }
-                TrueTypeCollection collection = new TrueTypeCollection(file);
-                TrueTypeFont ttf = collection.getFontByName(candidate[1]);
-                if (ttf != null) {
-                    return PDType0Font.load(doc, ttf, true);
-                }
-            } catch (IOException e) {
-                lastError = e;
+            return file;
+        }
+
+        for (String path : CLASSPATH_FONTS) {
+            ClassPathResource resource = new ClassPathResource(path);
+            if (resource.exists()) {
+                return copyToTempFile(resource, path);
             }
         }
-        throw new IOException("未找到可用的中文字体文件，请安装中文字体（如黑体/宋体）", lastError);
+
+        for (String path : SYSTEM_FONTS) {
+            File file = new File(path);
+            if (file.isFile()) {
+                return file;
+            }
+        }
+
+        throw new IOException("未找到可嵌入的中文字体。请通过 pdf.font-path 指定字体文件，" +
+                "或把 Noto Sans CJK / 黑体等字体放到 classpath:/fonts/ 下。");
     }
 
-    // ==================== 页面辅助 ====================
-
-    /**
-     * 在页面水平居中位置绘制文本
-     */
-    private static void drawCenteredText(PDPageContentStream cs, String text, PDType0Font font,
-                                         float size, float pageWidth, float baselineY) throws IOException {
-        float textWidth = font.getStringWidth(text) / 1000f * size;
-        float x = (pageWidth - textWidth) / 2;
-        cs.beginText();
-        cs.setFont(font, size);
-        cs.setNonStrokingColor(Color.BLACK);
-        cs.newLineAtOffset(x, baselineY);
-        cs.showText(text);
-        cs.endText();
+    private File copyToTempFile(ClassPathResource resource, String path) throws IOException {
+        String suffix = ".ttf";
+        int dot = path.lastIndexOf('.');
+        if (dot > 0) {
+            suffix = path.substring(dot);
+        }
+        File temp = File.createTempFile("pdf-font-", suffix);
+        temp.deleteOnExit();
+        try (InputStream in = resource.getInputStream();
+             OutputStream out = new FileOutputStream(temp)) {
+            byte[] buffer = new byte[8192];
+            int len;
+            while ((len = in.read(buffer)) != -1) {
+                out.write(buffer, 0, len);
+            }
+        }
+        return temp;
     }
 }

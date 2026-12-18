@@ -2,8 +2,9 @@
 
 ## 项目简介
 
-Spring Boot 2 + Java 8 + Apache PDFBox 2 + Boxable 1.7 的 PDF 导出演示项目。无需数据库，数据为硬编码。
-中文字体从操作系统字体加载（Windows 黑体/宋体，Linux 文泉驿/Noto，macOS 苹方），表格跨页自动分页并重复表头。
+Spring Boot 2 + Java 8 + FreeMarker + openhtmltopdf 1.2.9（PDFBox 3）的 PDF 导出演示项目。无需数据库，数据为硬编码。
+FreeMarker 模板位于 `src/main/resources/templates/pdf/`，中文字体可通过 `pdf.font-path` 指定，或放入 `classpath:/fonts/`；未配置时回退到系统字体。
+列表模板为 A4 横向，表格跨页自动分页并重复表头；详情模板为 A4 纵向。
 
 - 服务地址：`http://localhost:8080`
 - 所有接口均返回 UTF-8 编码
