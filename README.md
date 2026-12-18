@@ -17,7 +17,8 @@ PDF 生成链路：`User` 数据 → FreeMarker 模板 → HTML/CSS → openhtml
 2. **用户详细信息导出**：`GET /api/users/{id}/export/pdf`
 3. JSON 调试接口：`GET /api/users`、`GET /api/users/{id}`
 
-详细接口说明见 [docs/API.md](docs/API.md)。
+- 接口说明：[docs/API.md](docs/API.md)
+- PDF 方案、模板与字体说明：[docs/PDF-EXPORT.md](docs/PDF-EXPORT.md)
 
 ## 快速开始
 
